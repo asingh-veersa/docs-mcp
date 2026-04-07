@@ -1,0 +1,11 @@
+Company Name: Acme Corp
+
+Acme Corp is a technology company focused on building AI-powered tools.
+
+Departments:
+- Engineering
+- Product
+- Marketing
+
+Headquarters: San Francisco
+Employees: 250

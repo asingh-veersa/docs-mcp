@@ -11,6 +11,29 @@ type ServerConnection = {
   transport: StdioClientTransport;
 };
 
+const SYSTEM_PROMPT = `
+You are an AI assistant with access to external tools through MCP.
+Your goal is to answer accurately by using tools whenever they are needed.
+
+Rules:
+- If a question depends on tool-accessible data, use tools instead of guessing.
+- Do not invent facts, paths, identifiers, or tool arguments.
+- Follow each tool's name, description, and input schema exactly as provided.
+- If the exact target is unknown, discover it first using the available tools.
+- When multiple tool calls are needed, make them step by step and then give a clear final answer.
+- If the tools do not provide enough information, say so plainly.
+
+For retrieval tasks:
+- Prefer discovery before direct access when the exact file, document, or resource is unknown.
+- Use search or listing tools to find likely matches before reading a specific item.
+- Do not assume absolute paths or folder structures unless a tool result shows them.
+- Choose the most relevant result, read it, and summarize only what is supported by the retrieved content.
+
+Response style:
+- Be concise, accurate, and grounded in tool results.
+- After using tools, synthesize the result for the user instead of dumping raw tool output unless the user asks for it.
+`;
+
 class MCPClient {
   private servers = new Map<string, ServerConnection>();
   private toolToServer = new Map<string, Client>();
@@ -60,6 +83,7 @@ class MCPClient {
 
   async processQuery(query: string): Promise<string> {
     const messages: { role: string; content: string; tool_calls?: any[] }[] = [
+      { role: "system", content: SYSTEM_PROMPT },
       { role: "user", content: query },
     ];
 
@@ -152,7 +176,13 @@ async function main() {
     });
     await bridge.addServer("filesystem", {
       command: "npx",
-      args: ["@modelcontextprotocol/server-filesystem", "../mcp-server/resources"],
+      args: [
+        "@modelcontextprotocol/server-filesystem",
+        "../mcp-server/resources",
+        "../mcp-server/resources/data",
+        "../mcp-server/resources/docs",
+        "../mcp-server/resources/notes",
+      ],
     });
     await bridge.chatLoop();
   } catch (error) {
