@@ -6,41 +6,27 @@ import {
 import { Ollama, type Tool } from "ollama";
 import * as readline from "readline";
 
+type ServerConnection = {
+  client: Client;
+  transport: StdioClientTransport;
+};
+
 class MCPClient {
-  private servers: 
-  private mcp: Client;
+  private servers = new Map<string, ServerConnection>();
+  private toolToServer = new Map<string, Client>();
   private ollama: Ollama;
-  private transport: StdioClientTransport | null = null;
   private tools: Tool[] = [];
 
   constructor() {
     this.ollama = new Ollama({ host: "http://localhost:11434" });
-    this.mcp = new Client({ name: "mcp-client-cli", version: "1.0.0" });
   }
 
-  async connectToServer(
-    serverScriptPath: string,
-    config?: StdioServerParameters,
-  ) {
-    const isJs = serverScriptPath.endsWith(".js");
-    const isPy = serverScriptPath.endsWith(".py");
-    // if (!isJs && !isPy) {
-    //   throw new Error("Server script must be a .js or .py file");
-    // }
-
-    this.transport = new StdioClientTransport({
-      ...config,
-      command: config?.command
-        ? config.command
-        : isPy
-          ? "python3"
-          : process.execPath,
-      args: config?.args ?? [serverScriptPath],
-    });
-    await this.mcp.connect(this.transport);
-
-    const { tools } = await this.mcp.listTools();
-    this.tools = tools.map(
+  async addServer(name: string, config: StdioServerParameters) {
+    const client = new Client({ name: `mcp-client-${name}`, version: "1.0.0" });
+    const transport = new StdioClientTransport(config);
+    await client.connect(transport);
+    const { tools } = await client.listTools();
+    const newTools = tools.map(
       (tool) =>
         ({
           type: "function",
@@ -56,9 +42,19 @@ class MCPClient {
         }) as Tool,
     );
 
+    for (const tool of tools) {
+      if (this.toolToServer.has(tool.name)) {
+        throw new Error(`Duplicate tool name registered: ${tool.name}`);
+      }
+      this.toolToServer.set(tool.name, client);
+    }
+
+    this.servers.set(name, { client, transport });
+    this.tools.push(...newTools);
+
     console.log(
-      "Connected to server with tools:",
-      this.tools.map((t) => t.function.name),
+      `Connected to '${name}' with tools:`,
+      newTools.map((t) => t.function.name),
     );
   }
 
@@ -87,12 +83,17 @@ class MCPClient {
       for (const toolCall of message.tool_calls) {
         const toolName = toolCall.function.name;
         const toolArgs = toolCall.function.arguments;
+        const serverClient = this.toolToServer.get(toolName);
+
+        if (!serverClient) {
+          throw new Error(`No server found for tool: ${toolName}`);
+        }
 
         console.log(
           `  -> calling tool: ${toolName}(${JSON.stringify(toolArgs)})`,
         );
 
-        const result = await this.mcp.callTool({
+        const result = await serverClient.callTool({
           name: toolName,
           arguments: toolArgs,
         });
@@ -135,32 +136,28 @@ class MCPClient {
   }
 
   async cleanup() {
-    if (this.transport) {
-      await this.transport.close();
+    for (const { transport } of this.servers.values()) {
+      await transport.close();
     }
   }
 }
 
 async function main() {
-  const serverPath = "../mcp-server/build/index.js";
-  const weatherClient = new MCPClient();
-  const fsClient = new MCPClient();
+  const bridge = new MCPClient();
 
   try {
-    await weatherClient.connectToServer(serverPath);
-    await fsClient.connectToServer("", {
-      command: "npx",
-      args: [
-        "@modelcontextprotocol/server-filesystem",
-        "../mcp-server/resources",
-      ],
+    await bridge.addServer("weather", {
+      command: process.execPath,
+      args: ["../mcp-server/build/index.js"],
     });
-    await weatherClient.chatLoop();
-    await fsClient.chatLoop();
+    await bridge.addServer("filesystem", {
+      command: "npx",
+      args: ["@modelcontextprotocol/server-filesystem", "../mcp-server/resources"],
+    });
+    await bridge.chatLoop();
   } catch (error) {
     console.error("Fatal error:", error);
-    await weatherClient.cleanup();
-    await fsClient.cleanup();
+    await bridge.cleanup();
     process.exit(1);
   }
 }
