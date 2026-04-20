@@ -3,8 +3,45 @@ import {
   StdioClientTransport,
   type StdioServerParameters,
 } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { Ollama, type Tool } from "ollama";
 import * as readline from "readline";
+
+function hasNonemptyCapability(
+  caps: ReturnType<Client["getServerCapabilities"]>,
+  key: "tools" | "resources" | "prompts",
+): boolean {
+  const v = caps?.[key];
+  return typeof v === "object" && v !== null && Object.keys(v).length > 0;
+}
+
+async function listToolsIfSupported(client: Client) {
+  if (!hasNonemptyCapability(client.getServerCapabilities(), "tools")) {
+    return [];
+  }
+  try {
+    return (await client.listTools()).tools;
+  } catch (e) {
+    if (e instanceof McpError && e.code === ErrorCode.MethodNotFound) {
+      return [];
+    }
+    throw e;
+  }
+}
+
+async function listResourcesIfSupported(client: Client) {
+  if (!hasNonemptyCapability(client.getServerCapabilities(), "resources")) {
+    return [];
+  }
+  try {
+    return (await client.listResources()).resources;
+  } catch (e) {
+    if (e instanceof McpError && e.code === ErrorCode.MethodNotFound) {
+      return [];
+    }
+    throw e;
+  }
+}
 
 type ServerConnection = {
   client: Client;
@@ -48,7 +85,11 @@ class MCPClient {
     const client = new Client({ name: `mcp-client-${name}`, version: "1.0.0" });
     const transport = new StdioClientTransport(config);
     await client.connect(transport);
-    const { tools } = await client.listTools();
+    // Only call tools/list and resources/list when the server advertised a
+    // non-empty capability object. A bare `{}` is truthy in JS but often means
+    // "no handler registered", which yields -32601 Method not found.
+    const tools = await listToolsIfSupported(client);
+    const resources = await listResourcesIfSupported(client);
     const newTools = tools.map(
       (tool) =>
         ({
@@ -65,6 +106,21 @@ class MCPClient {
         }) as Tool,
     );
 
+    const newResourcesTools = resources.map((resource) => ({
+      type: "function",
+      function: {
+        name: `read_${resource.name}`,
+        description: resource.description ?? `Read resource ${resource.name}`,
+        parameters: {
+          type: "object",
+          properties: {
+            uri: { type: "string" },
+          },
+          required: ["uri"],
+        },
+      },
+    }));
+
     for (const tool of tools) {
       if (this.toolToServer.has(tool.name)) {
         throw new Error(`Duplicate tool name registered: ${tool.name}`);
@@ -72,13 +128,29 @@ class MCPClient {
       this.toolToServer.set(tool.name, client);
     }
 
+    for (const resource of resources) {
+      const readName = `read_${resource.name}`;
+      if (this.toolToServer.has(readName)) {
+        throw new Error(`Duplicate tool name registered: ${readName}`);
+      }
+      this.toolToServer.set(readName, client);
+    }
+
     this.servers.set(name, { client, transport });
     this.tools.push(...newTools);
+    this.tools.push(...newResourcesTools);
 
-    console.log(
-      `Connected to '${name}' with tools:`,
-      newTools.map((t) => t.function.name),
-    );
+    if (newTools?.length > 0)
+      console.log(
+        `Connected to '${name}' with tools:`,
+        newTools.map((t) => t.function.name),
+      );
+
+    if (newResourcesTools?.length > 0)
+      console.log(
+        `Connected to '${name}' with resources:`,
+        newResourcesTools.map((r) => r.function),
+      );
   }
 
   async processQuery(query: string): Promise<string> {
@@ -172,7 +244,7 @@ async function main() {
   try {
     await bridge.addServer("weather", {
       command: process.execPath,
-      args: ["../mcp-server/build/index.js"],
+      args: ["../mcp-server/build/mcp/weather/index.js"],
     });
     await bridge.addServer("filesystem", {
       command: "npx",
@@ -183,6 +255,14 @@ async function main() {
         "../mcp-server/resources/docs",
         "../mcp-server/resources/notes",
       ],
+    });
+    await bridge.addServer("database", {
+      command: process.execPath,
+      args: ["../mcp-server/build/mcp/database/index.js"],
+    });
+    await bridge.addServer("api", {
+      command: process.execPath,
+      args: ["../mcp-server/build/mcp/api/index.js"],
     });
     await bridge.chatLoop();
   } catch (error) {

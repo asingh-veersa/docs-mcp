@@ -11,6 +11,6 @@
     "forceConsistentCasingInFileNames": true,
     "types": ["node"]
   },
-  "include": ["index.ts"],
+  "include": ["mcp/**/*.ts"],
   "exclude": ["node_modules", "build"]
 }

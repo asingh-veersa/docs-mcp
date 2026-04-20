@@ -8,7 +8,7 @@
   },
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
-    "build": "tsc && chmod 755 build/index.js"
+    "build": "tsc && chmod -R 755 build"
   },
   "keywords": [],
   "author": "",
@@ -23,11 +23,13 @@
     "axios": "^1.14.0",
     "express": "^5.2.1",
     "ollama": "^0.6.3",
+    "pg": "^8.20.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/node": "^25.5.2",
+    "@types/pg": "^8.20.0",
     "typescript": "^6.0.2"
   }
 }
